@@ -2,12 +2,16 @@
 # Builds a synthetic dictation test set: phrases written for this purpose, spoken by a macOS system voice.
 # No real person's voice or text. Same layout as the private set: clips/cNN.wav, clips/clips.json, refs.json, hint.txt.
 # usage: tools/e2e/synth-set <empty folder> [voice, default Milena]
+# SYNTH_EN=1 adds English phrases (voice SYNTH_EN_VOICE, default Samantha): only for a recognizer that knows
+# English, so for the cloud mode. The local model is Russian only.
 set -euo pipefail
 OUT=${1:?usage: tools/e2e/synth-set <folder> [voice]}
 VOICE=${2:-Milena}
 say -v '?' | grep -q "^$VOICE " || { echo "no system voice $VOICE: $(say -v '?' | grep ru_RU | cut -c1-20 | tr '\n' ' ')"; exit 1; }
+EN=${SYNTH_EN:-0}; EN_VOICE=${SYNTH_EN_VOICE:-Samantha}
+[ "$EN" != 1 ] || say -v '?' | grep -q "^$EN_VOICE " || { echo "no system voice $EN_VOICE"; exit 1; }
 mkdir -p "$OUT/clips" "$OUT/runs"
-python3 -I - "$OUT" <<'PY'
+python3 -I - "$OUT" "$EN" <<'PY'
 import json, sys
 out = sys.argv[1]
 # text, names that must come through
@@ -23,11 +27,19 @@ P = [("Привет, это проверка диктовки, раз два т�
      ("Поезд из Казани прибывает в семь часов", ["Казани"]),
      ("Запиши идею: сделать короткое видео про продукт", []),
      ("Спасибо за помощь, всё получилось с первого раза", [])]
+E = [("Hello, this is a dictation test, one two three", []),
+     ("Please send the report before the end of the day", []),
+     ("We have a meeting with the team tomorrow morning", []),
+     ("The weather is nice today, let us go for a walk", []),
+     ("Remind me to call the bank after lunch", []),
+     ("Thank you for your help, everything worked the first time", [])]
+P = [(t, k, "ru") for t, k in P] + ([(t, k, "en") for t, k in E] if sys.argv[2] == "1" else [])
 refs, clips = {}, []
-for n, (text, keys) in enumerate(P, 1):
+for n, (text, keys, lang) in enumerate(P, 1):
     i = "c%02d" % n
     refs[i] = {"text": text, "keys": keys}
-    clips.append({"id": i, "lang": "ru"})
+    clips.append({"id": i, "lang": lang})
+    open("%s/clips/%s.lang" % (out, i), "w").write(lang)
     open("%s/clips/%s.txt" % (out, i), "w").write(text)
 json.dump(refs, open(out + "/refs.json", "w"), ensure_ascii=False, indent=1)
 json.dump(clips, open(out + "/clips/clips.json", "w"), ensure_ascii=False, indent=1)
@@ -35,8 +47,9 @@ open(out + "/hint.txt", "w").write("Байкал, Казань")
 PY
 for t in "$OUT"/clips/c*.txt; do
   id=$(basename "$t" .txt)
-  say -v "$VOICE" -o "$OUT/clips/$id.aiff" -f "$t"
+  v=$VOICE; [ "$(cat "$OUT/clips/$id.lang")" = en ] && v=$EN_VOICE
+  say -v "$v" -o "$OUT/clips/$id.aiff" -f "$t"
   afconvert -f WAVE -d LEI16@16000 -c 1 "$OUT/clips/$id.aiff" "$OUT/clips/$id.wav"
-  rm "$OUT/clips/$id.aiff" "$t"
+  rm "$OUT/clips/$id.aiff" "$t" "$OUT/clips/$id.lang"
 done
-echo "synthetic set: $(ls "$OUT"/clips/c*.wav | wc -l | tr -d ' ') clips, voice $VOICE, in $OUT"
+echo "synthetic set: $(ls "$OUT"/clips/c*.wav | wc -l | tr -d ' ') clips, voice $VOICE$([ "$EN" = 1 ] && echo " and $EN_VOICE"), in $OUT"

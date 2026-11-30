@@ -67,3 +67,63 @@ jobs:
             ${{ runner.temp }}/set/runs
             ${{ runner.temp }}/set/diag
             ${{ runner.temp }}/set/refs.json
+
+  # Cloud recognition (Groq) with Russian and English phrases. Runs only when the repository has the
+  # GROQ_API_KEY secret; without it the job is skipped and no runner is taken.
+  has-key:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    outputs:
+      yes: ${{ steps.k.outputs.yes }}
+    steps:
+      - id: k
+        env:
+          K: ${{ secrets.GROQ_API_KEY }}
+        run: echo "yes=$([ -n "$K" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  dictation-cloud:
+    needs: has-key
+    if: needs.has-key.outputs.yes == 'true'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Folders
+        run: |
+          echo "SET=$RUNNER_TEMP/set" >> "$GITHUB_ENV"
+          echo "MODELS=$RUNNER_TEMP/models" >> "$GITHUB_ENV"
+      - name: onnxruntime binaries into the SwiftPM cache
+        run: tools/ort-cache
+      - name: App bundle (ad-hoc signed)
+        run: make app
+      - name: Virtual microphone and player
+        run: |
+          brew install --cask blackhole-2ch
+          brew install sox
+          sudo killall coreaudiod || true; sleep 3
+          system_profiler SPAudioDataType | grep -i blackhole
+      - name: Synthetic test set
+        run: SYNTH_EN=1 tools/e2e/synth-set "$SET"
+      - name: Permissions for the test app (throw-away runner only)
+        run: tools/e2e/ci-permissions
+      - name: Dictation run
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: SUSU_TESTSET="$SET" E2E_KEY_FROM_ENV=1 E2E_FIELD=file tools/e2e/dictate
+      - name: What the machine saw
+        if: always()
+        run: |
+          mkdir -p "$SET/diag"
+          screencapture -x "$SET/diag/screen.png" || true
+          log show --last 15m --predicate 'process == "Susu" OR (process == "tccd" AND eventMessage CONTAINS "susu")' --style compact 2>/dev/null | tail -150 > "$SET/diag/log.txt" || true
+          tail -60 "$SET/diag/log.txt"
+          sqlite3 build/e2e-data/susu.sqlite "SELECT rowid, status, latency_ms, substr(ifnull(final_text, ''), 1, 80) FROM dictation" 2>&1 | head -20 || true
+          cat "$SET"/runs/*.json 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-run-cloud
+          path: |
+            ${{ runner.temp }}/set/runs
+            ${{ runner.temp }}/set/diag
+            ${{ runner.temp }}/set/refs.json

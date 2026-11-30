@@ -33,6 +33,9 @@ fi
 [ -n "${E2E_MODELS:-}" ] && ln -s "$E2E_MODELS" "$DATA/models"
 e2e_kill_app; sleep 0.5
 EXTRA=(); [ "$SOURCE" = file ] && EXTRA=(--env SUSU_E2E_AUDIO="$DATA/next.wav")
+# E2E_KEY_FROM_ENV=1: hand GROQ_API_KEY from this shell to the app (a CI runner has no Keychain entry).
+# Off by default: on a person's Mac the key stays in the Keychain and never goes on a command line.
+[ "${E2E_KEY_FROM_ENV:-}" = 1 ] && EXTRA+=(--env GROQ_API_KEY="${GROQ_API_KEY:?GROQ_API_KEY is not set}")
 open -n --env SUSU_DATA_DIR="$DATA" --env SUSU_TRIGGER="$TRIGGER" ${EXTRA[@]+"${EXTRA[@]}"} build/Susu.app
 for _ in $(seq 50); do [ -f "$SUSU_DB" ] && break; sleep 0.2; done
 sleep 4   # hotkey tap and first STT connection
