@@ -32,8 +32,12 @@ e2e_build_helper() {  # compile once; rebuild when the source is newer
 
 e2e_has_device() { system_profiler SPAudioDataType 2>/dev/null | grep -q "$E2E_DEVICE"; }
 
-# Play a WAV into the virtual mic (blocks until done).
-e2e_play() { sox -q "$1" -t coreaudio "$E2E_DEVICE"; }
+# Play a WAV into the virtual mic (blocks until done). A playback stuck in CoreAudio is killed after
+# the clip length plus 10 s and reported, so one stuck clip cannot hold the whole run.
+e2e_play() {
+  local limit; limit=$(soxi -D "$1" | awk '{print int($1) + 10}')
+  perl -e 'alarm shift; exec @ARGV' "$limit" sox -q "$1" -t coreaudio "$E2E_DEVICE" || { echo "playback of $(basename "$1") failed or hung (exit $?)" >&2; return 1; }
+}
 
 # Record N seconds from the virtual mic into a WAV (needs Microphone permission for the running app).
 e2e_record() { sox -q -t coreaudio "$E2E_DEVICE" -c 1 -r 16000 "$2" trim 0 "$1"; }
