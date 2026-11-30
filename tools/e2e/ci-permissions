@@ -1,0 +1,21 @@
+#!/bin/bash
+# For a throw-away CI runner only (GitHub hosted macOS): gives the freshly built Susu.app the Microphone,
+# Accessibility and key-listening permissions a person would grant by hand in System Settings.
+# Refuses to run anywhere else: on a person's Mac the permissions are theirs to give.
+set -euo pipefail
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${CI:-}" = true ] || { echo "CI runner only"; exit 1; }
+BUNDLE=${1:-app.susu.Susu}
+grant() {  # <db> <sudo|""> <service>: copy the shape of a row the runner image already has
+  local db=$1 as=$2 service=$3
+  $as sqlite3 "$db" "
+    CREATE TEMP TABLE t AS SELECT * FROM access WHERE auth_value = 2 LIMIT 1;
+    UPDATE t SET service = '$service', client = '$BUNDLE', client_type = 0, csreq = NULL,
+                 indirect_object_identifier = 'UNUSED', indirect_object_identifier_type = NULL;
+    INSERT OR REPLACE INTO access SELECT * FROM t;" || echo "could not grant $service in $db"
+}
+SYS="/Library/Application Support/com.apple.TCC/TCC.db"
+USR="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+for s in kTCCServiceAccessibility kTCCServiceListenEvent kTCCServicePostEvent kTCCServiceMicrophone; do grant "$SYS" sudo "$s"; done
+grant "$USR" "" kTCCServiceMicrophone
+sudo sqlite3 "$SYS" "SELECT service, client, auth_value FROM access WHERE client = '$BUNDLE'"
+sqlite3 "$USR" "SELECT service, client, auth_value FROM access WHERE client = '$BUNDLE'"

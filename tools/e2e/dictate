@@ -23,9 +23,19 @@ SOURCE=${E2E_SOURCE:-mic}
 e2e_build_helper
 
 rm -rf "$DATA"; mkdir -p "$DATA"
-printf '{"micPriority":["BlackHole"],"onboardingDone":true}' > "$DATA/settings.json"
+# E2E_WORK_MODE=macOnly with E2E_MODELS=<folder holding gigaam-v3/>: recognition on the machine itself, no API key
+# (a CI runner has none). Default: the app's own default mode and whatever key the user has.
+if [ -n "${E2E_WORK_MODE:-}" ]; then
+  printf '{"micPriority":["BlackHole"],"onboardingDone":true,"preferences":{"workMode":"%s"}}' "$E2E_WORK_MODE" > "$DATA/settings.json"
+else
+  printf '{"micPriority":["BlackHole"],"onboardingDone":true}' > "$DATA/settings.json"
+fi
+[ -n "${E2E_MODELS:-}" ] && ln -s "$E2E_MODELS" "$DATA/models"
 e2e_kill_app; sleep 0.5
 EXTRA=(); [ "$SOURCE" = file ] && EXTRA=(--env SUSU_E2E_AUDIO="$DATA/next.wav")
+# E2E_KEY_FROM_ENV=1: hand GROQ_API_KEY from this shell to the app (a CI runner has no Keychain entry).
+# Off by default: on a person's Mac the key stays in the Keychain and never goes on a command line.
+[ "${E2E_KEY_FROM_ENV:-}" = 1 ] && EXTRA+=(--env GROQ_API_KEY="${GROQ_API_KEY:?GROQ_API_KEY is not set}")
 open -n --env SUSU_DATA_DIR="$DATA" --env SUSU_TRIGGER="$TRIGGER" ${EXTRA[@]+"${EXTRA[@]}"} build/Susu.app
 for _ in $(seq 50); do [ -f "$SUSU_DB" ] && break; sleep 0.2; done
 sleep 4   # hotkey tap and first STT connection
@@ -46,8 +56,14 @@ for wav in "$SUSU_TESTSET"/clips/c*.wav; do
   [ "$N" -ge "$LIMIT" ] && break; N=$((N+1))
   id=$(basename "$wav" .wav)
   # Only the window this script made is ever closed (by name): the user's own TextEdit documents stay untouched.
-  doc=$(osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to get name of (make new document)')
-  sleep 0.6
+  # E2E_FIELD=file: the field is an empty text file opened in TextEdit (no AppleScript, so no Automation
+  # permission; for a CI runner). Default: a new untitled document made by AppleScript.
+  if [ "${E2E_FIELD:-}" = file ]; then
+    doc="$DATA/field-$id.txt"; : > "$doc"; open -a TextEdit "$doc"; sleep 2
+  else
+    doc=$(osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to get name of (make new document)')
+    sleep 0.6
+  fi
   before=$(lastid)
   [ "$SOURCE" = file ] && cp "$wav" "$DATA/next.wav"
   "$HELPER" key-down $KEY; sleep 0.4
@@ -58,7 +74,7 @@ for wav in "$SUSU_TESTSET"/clips/c*.wav; do
   text=$("$HELPER" field-text com.apple.TextEdit 2>/dev/null)
   row=$(sqlite3 -readonly -separator '|' "$SUSU_DB" "SELECT ifnull(latency_ms,''), status FROM dictation WHERE rowid > $before ORDER BY rowid LIMIT 1")
   lat=${row%%|*}; status=${row##*|}
-  osascript -e "tell application \"TextEdit\" to close (every document whose name is \"$doc\" and path is missing value) saving no" >/dev/null
+  [ "${E2E_FIELD:-}" = file ] || osascript -e "tell application \"TextEdit\" to close (every document whose name is \"$doc\" and path is missing value) saving no" >/dev/null
   [ $FIRST = 1 ] || echo "," >> "$RUN.tmp"; FIRST=0
   python3 -I -c 'import json,sys; t,l,s,i=sys.argv[1:]; print(json.dumps(i)+": "+json.dumps({"text":t,"sec":(int(l)/1000 if l else None),"status":s}, ensure_ascii=False), end="")' "$text" "$lat" "$status" "$id" >> "$RUN.tmp"
   printf '%s %-12s %6s ms  %s\n' "$id" "$status" "${lat:-—}" "$text"
