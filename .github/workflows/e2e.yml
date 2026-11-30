@@ -11,11 +11,12 @@ jobs:
   dictation:
     runs-on: macos-15
     timeout-minutes: 40
-    env:
-      SET: ${{ runner.temp }}/set
-      MODELS: ${{ runner.temp }}/models
     steps:
       - uses: actions/checkout@v4
+      - name: Folders
+        run: |
+          echo "SET=$RUNNER_TEMP/set" >> "$GITHUB_ENV"
+          echo "MODELS=$RUNNER_TEMP/models" >> "$GITHUB_ENV"
       - name: onnxruntime binaries into the SwiftPM cache
         run: tools/ort-cache
       - name: App bundle (ad-hoc signed)
