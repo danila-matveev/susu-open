@@ -1,0 +1,65 @@
+name: Dictation E2E
+# The real Susu.app on a hosted macOS runner: synthetic speech is played into a virtual microphone,
+# a key is held like a person would hold it, and the text is read back from a TextEdit field.
+# Recognition runs on the runner itself (GigaAM), so no API key and no person's voice is involved.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/e2e-probe]
+
+jobs:
+  dictation:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      SET: ${{ runner.temp }}/set
+      MODELS: ${{ runner.temp }}/models
+    steps:
+      - uses: actions/checkout@v4
+      - name: onnxruntime binaries into the SwiftPM cache
+        run: tools/ort-cache
+      - name: App bundle (ad-hoc signed)
+        run: make app
+      - name: Virtual microphone and player
+        run: |
+          brew install --cask blackhole-2ch
+          brew install sox
+          sudo killall coreaudiod || true; sleep 3
+          system_profiler SPAudioDataType | grep -i blackhole
+      - name: Speech model (pinned revision, checked by SHA-256)
+        run: |
+          REV=$(sed -n 's/.*static let revision = "\(.*\)"/\1/p' Sources/SusuCore/STT/ModelDownloader.swift)
+          mkdir -p "$MODELS/gigaam-v3" && cd "$MODELS/gigaam-v3"
+          while read -r name sha; do
+            curl -fsSL --retry 4 -o "$name" "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/$REV/$name"
+            echo "$sha  $name" | shasum -a 256 -c -
+          done <<'LIST'
+          v3_e2e_rnnt_encoder.int8.onnx 4e0e076a6076cd110277e529b8ac8f32cd5297f7fbebad5341ae8ddb7d00817b
+          v3_e2e_rnnt_decoder.int8.onnx 89014e134865615b91e037157e46e389b1271e6072460efc010ea08e61e23146
+          v3_e2e_rnnt_joint.int8.onnx ade116563dbf66e503b0994efab6b5861412743e52bf31c39fc3fffa3783d5d1
+          v3_e2e_rnnt_vocab.txt 39abae20e692998290c574e606f11a9edef2902a1995463fcff63d1490cf22b7
+          config.json 0641fcf73f4af791c73f05083e38a658ff5dcbee3534a0c61396c10f4b97f0fe
+          LIST
+      - name: Synthetic test set
+        run: tools/e2e/synth-set "$SET"
+      - name: Permissions for the test app (throw-away runner only)
+        run: tools/e2e/ci-permissions
+      - name: Dictation run
+        run: SUSU_TESTSET="$SET" E2E_WORK_MODE=macOnly E2E_MODELS="$MODELS" E2E_FIELD=file tools/e2e/dictate
+      - name: What the machine saw
+        if: always()
+        run: |
+          mkdir -p "$SET/diag"
+          screencapture -x "$SET/diag/screen.png" || true
+          log show --last 15m --predicate 'process == "Susu" OR (process == "tccd" AND eventMessage CONTAINS "susu")' --style compact 2>/dev/null | tail -150 > "$SET/diag/log.txt" || true
+          tail -60 "$SET/diag/log.txt"
+          sqlite3 build/e2e-data/susu.sqlite "SELECT rowid, status, latency_ms, substr(ifnull(final_text, ''), 1, 80) FROM dictation" 2>&1 | head -20 || true
+          cat "$SET"/runs/*.json 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-run
+          path: |
+            ${{ runner.temp }}/set/runs
+            ${{ runner.temp }}/set/diag
+            ${{ runner.temp }}/set/refs.json
