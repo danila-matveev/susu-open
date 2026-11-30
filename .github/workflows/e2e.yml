@@ -3,12 +3,15 @@ name: Dictation E2E
 # a key is held like a person would hold it, and the text is read back from a TextEdit field.
 # Recognition runs on the runner itself (GigaAM), so no API key and no person's voice is involved.
 on:
-  workflow_dispatch:
+  pull_request:
   push:
-    branches: [claude/e2e-probe]
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
   dictation:
+    # Hosted macOS minutes are free only for public repositories: never run in a private one.
+    if: ${{ !github.event.repository.private }}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
